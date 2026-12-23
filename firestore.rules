@@ -1,0 +1,563 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Primitive Helpers
+    // ------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        (request.auth.token.email is string && request.auth.token.email.lower() == 'guidepathservice@gmail.com')
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEmail(val) {
+      return isValidString(val, 5, 200) && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // ------------------------------------------------------------------
+    function isValidUserAccount(data) {
+      return isValidId(data.uid)
+        && isValidEmail(data.email)
+        && isValidString(data.displayName, 2, 120)
+        && isValidString(data.organizationName, 0, 160)
+        && isValidString(data.phone, 0, 40)
+        && data.role in ['provider', 'institution', 'admin']
+        && data.status in ['pending', 'active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassProvider(data) {
+      return isValidId(data.ownerId)
+        && isValidString(data.fullName, 2, 120)
+        && isValidString(data.headline, 4, 160)
+        && data.industry in [
+          'Technology & Startups',
+          'Entrepreneurship & Business',
+          'Science & Healthcare',
+          'Design & Architecture',
+          'Finance & Economics',
+          'Media & Communications',
+          'Leadership & Motivation'
+        ]
+        && isValidString(data.bio, 20, 1200)
+        && (data.experienceYears is int || data.experienceYears is float)
+        && data.experienceYears >= 0
+        && data.experienceYears <= 70
+        && isValidString(data.location, 2, 100)
+        && data.sessionFormats is list
+        && data.sessionFormats.size() >= 1
+        && data.sessionFormats.size() <= 6
+        && data.sessionFormats[0] is string
+        && data.gradeLevels is list
+        && data.gradeLevels.size() >= 1
+        && data.gradeLevels.size() <= 6
+        && data.gradeLevels[0] is string
+        && isValidString(data.photoUrl, 0, 500)
+        && data.approvalStatus in ['pending', 'approved', 'rejected']
+        && data.featured is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInstitution(data) {
+      return isValidId(data.ownerId)
+        && isValidString(data.schoolName, 2, 160)
+        && data.institutionType in [
+          'High School',
+          'Junior College',
+          'Vocational Institute',
+          'University Prep',
+          'Educational Trust'
+        ]
+        && isValidString(data.city, 2, 100)
+        && isValidString(data.country, 2, 100)
+        && (data.studentCount is int || data.studentCount is float)
+        && data.studentCount >= 1
+        && data.studentCount <= 50000
+        && isValidString(data.website, 0, 300)
+        && isValidString(data.contactName, 2, 120)
+        && isValidEmail(data.contactEmail)
+        && isValidString(data.contactPhone, 0, 40)
+        && data.approvalStatus in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSessionRequest(data) {
+      return isValidId(data.institutionOwnerId)
+        && isValidString(data.institutionName, 2, 160)
+        && isValidId(data.providerId)
+        && isValidId(data.providerOwnerId)
+        && isValidString(data.providerName, 2, 120)
+        && isValidString(data.topic, 4, 160)
+        && isValidString(data.targetGrades, 2, 60)
+        && (data.expectedStudents is int || data.expectedStudents is float)
+        && data.expectedStudents >= 5
+        && data.expectedStudents <= 5000
+        && isValidString(data.preferredDate, 10, 10)
+        && data.preferredDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.format in ['in_person', 'virtual', 'hybrid']
+        && isValidString(data.notes, 0, 1000)
+        && data.status in ['pending_admin', 'approved', 'scheduled', 'completed', 'declined']
+        && isValidString(data.adminNote, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContactInquiry(data) {
+      return isValidString(data.fullName, 2, 120)
+        && isValidEmail(data.email)
+        && isValidString(data.organization, 0, 160)
+        && data.inquiryType in ['school', 'speaker', 'partnership', 'general']
+        && isValidString(data.message, 10, 1500)
+        && data.status in ['new', 'reviewed', 'resolved']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSiteContent(d) {
+      return d.keys().size() == 39
+        && d.keys().hasOnly([
+          'heroKicker', 'heroHeadline', 'heroDescription', 'heroPrimaryCta', 'heroSecondaryCta', 'heroImageUrl',
+          'missionKicker', 'missionHeadline', 'missionDescription', 'missionImageUrl',
+          'programsKicker', 'programsHeadline', 'programsDescription',
+          'track1Discipline', 'track1Title', 'track1Summary', 'track1Audience', 'track1ImageUrl',
+          'track2Discipline', 'track2Title', 'track2Summary', 'track2Audience', 'track2ImageUrl',
+          'track3Discipline', 'track3Title', 'track3Summary', 'track3Audience', 'track3ImageUrl',
+          'schoolsKicker', 'schoolsHeadline', 'schoolsDescription', 'schoolsImageUrl',
+          'providersKicker', 'providersHeadline', 'providersDescription',
+          'contactKicker', 'contactHeadline', 'contactDescription',
+          'updatedAt'
+        ])
+        && d.heroKicker is string && d.heroKicker.size() <= 140
+        && d.heroHeadline is string && d.heroHeadline.size() >= 4 && d.heroHeadline.size() <= 160
+        && d.heroDescription is string && d.heroDescription.size() <= 500
+        && d.heroPrimaryCta is string && d.heroPrimaryCta.size() >= 2 && d.heroPrimaryCta.size() <= 60
+        && d.heroSecondaryCta is string && d.heroSecondaryCta.size() >= 2 && d.heroSecondaryCta.size() <= 60
+        && d.heroImageUrl is string && d.heroImageUrl.size() <= 500
+        && d.missionKicker is string && d.missionKicker.size() <= 100
+        && d.missionHeadline is string && d.missionHeadline.size() >= 4 && d.missionHeadline.size() <= 160
+        && d.missionDescription is string && d.missionDescription.size() <= 700
+        && d.missionImageUrl is string && d.missionImageUrl.size() <= 500
+        && d.programsKicker is string && d.programsKicker.size() <= 100
+        && d.programsHeadline is string && d.programsHeadline.size() >= 4 && d.programsHeadline.size() <= 160
+        && d.programsDescription is string && d.programsDescription.size() <= 500
+        && d.track1Discipline is string && d.track1Discipline.size() <= 100
+        && d.track1Title is string && d.track1Title.size() <= 120
+        && d.track1Summary is string && d.track1Summary.size() <= 400
+        && d.track1Audience is string && d.track1Audience.size() <= 120
+        && d.track1ImageUrl is string && d.track1ImageUrl.size() <= 500
+        && d.track2Discipline is string && d.track2Discipline.size() <= 100
+        && d.track2Title is string && d.track2Title.size() <= 120
+        && d.track2Summary is string && d.track2Summary.size() <= 400
+        && d.track2Audience is string && d.track2Audience.size() <= 120
+        && d.track2ImageUrl is string && d.track2ImageUrl.size() <= 500
+        && d.track3Discipline is string && d.track3Discipline.size() <= 100
+        && d.track3Title is string && d.track3Title.size() <= 120
+        && d.track3Summary is string && d.track3Summary.size() <= 400
+        && d.track3Audience is string && d.track3Audience.size() <= 120
+        && d.track3ImageUrl is string && d.track3ImageUrl.size() <= 500
+        && d.schoolsKicker is string && d.schoolsKicker.size() <= 100
+        && d.schoolsHeadline is string && d.schoolsHeadline.size() >= 4 && d.schoolsHeadline.size() <= 160
+        && d.schoolsDescription is string && d.schoolsDescription.size() <= 500
+        && d.schoolsImageUrl is string && d.schoolsImageUrl.size() <= 500
+        && d.providersKicker is string && d.providersKicker.size() <= 100
+        && d.providersHeadline is string && d.providersHeadline.size() >= 4 && d.providersHeadline.size() <= 160
+        && d.providersDescription is string && d.providersDescription.size() <= 500
+        && d.contactKicker is string && d.contactKicker.size() <= 100
+        && d.contactHeadline is string && d.contactHeadline.size() >= 4 && d.contactHeadline.size() <= 160
+        && d.contactDescription is string && d.contactDescription.size() <= 500
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSiteMedia(data) {
+      return data.dataUrl is string
+        && data.dataUrl.size() >= 30
+        && data.dataUrl.size() <= 400000
+        && (
+          data.dataUrl[0:23] == 'data:image/jpeg;base64,'
+          || data.dataUrl[0:23] == 'data:image/webp;base64,'
+          || data.dataUrl[0:22] == 'data:image/png;base64,'
+        )
+        && data.mimeType in ['image/jpeg', 'image/webp', 'image/png']
+        && isValidString(data.fileName, 1, 160)
+        && (data.sizeBytes is int || data.sizeBytes is float)
+        && data.sizeBytes >= 100
+        && data.sizeBytes <= 320000
+        && (data.width is int || data.width is float)
+        && data.width >= 1
+        && data.width <= 2400
+        && (data.height is int || data.height is float)
+        && data.height >= 1
+        && data.height <= 2400
+        && data.updatedAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // /admins/{uid} — Admin Roster
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /users/{uid} — Private User Accounts (PII Isolated)
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(uid)
+        && isOwner(uid)
+        && incoming().keys().hasAll(['uid', 'email', 'displayName', 'organizationName', 'phone', 'role', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'organizationName', 'phone', 'role', 'status', 'createdAt', 'updatedAt'])
+        && isValidUserAccount(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().role in ['provider', 'institution']
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(uid)
+        && isValidUserAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'organizationName', 'phone', 'updatedAt'])
+          )
+          || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'organizationName', 'phone', 'role', 'status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /providers/{providerId} — Publicly Browsable Speaker Directory (No PII)
+    // ------------------------------------------------------------------
+    match /providers/{providerId} {
+      allow get: if isValidId(providerId) && (
+        existing().approvalStatus == 'approved'
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isAdmin()
+      );
+
+      allow list: if existing().approvalStatus == 'approved'
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(providerId)
+        && incoming().keys().hasAll([
+          'ownerId', 'fullName', 'headline', 'industry', 'bio', 'experienceYears',
+          'location', 'sessionFormats', 'gradeLevels', 'photoUrl', 'approvalStatus',
+          'featured', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'fullName', 'headline', 'industry', 'bio', 'experienceYears',
+          'location', 'sessionFormats', 'gradeLevels', 'photoUrl', 'approvalStatus',
+          'featured', 'createdAt', 'updatedAt'
+        ])
+        && isValidClassProvider(incoming())
+        && (
+          (
+            incoming().ownerId == request.auth.uid
+            && incoming().approvalStatus == 'pending'
+            && incoming().featured == false
+          )
+          || isAdmin()
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(providerId)
+        && isValidClassProvider(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'headline', 'industry', 'bio', 'experienceYears',
+              'location', 'sessionFormats', 'gradeLevels', 'photoUrl', 'updatedAt'
+            ])
+          )
+          || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'headline', 'industry', 'bio', 'experienceYears',
+              'location', 'sessionFormats', 'gradeLevels', 'photoUrl',
+              'approvalStatus', 'featured', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(providerId) && (
+        (isVerified() && existing().ownerId == request.auth.uid)
+        || isAdmin()
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // /institutions/{institutionId} — Private Educational Institutions (PII)
+    // ------------------------------------------------------------------
+    match /institutions/{institutionId} {
+      allow get: if isValidId(institutionId) && (
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isAdmin()
+      );
+
+      allow list: if (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(institutionId)
+        && incoming().keys().hasAll([
+          'ownerId', 'schoolName', 'institutionType', 'city', 'country',
+          'studentCount', 'website', 'contactName', 'contactEmail',
+          'contactPhone', 'approvalStatus', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'schoolName', 'institutionType', 'city', 'country',
+          'studentCount', 'website', 'contactName', 'contactEmail',
+          'contactPhone', 'approvalStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidInstitution(incoming())
+        && (
+          (
+            incoming().ownerId == request.auth.uid
+            && incoming().approvalStatus == 'pending'
+          )
+          || isAdmin()
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(institutionId)
+        && isValidInstitution(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'schoolName', 'institutionType', 'city', 'country',
+              'studentCount', 'website', 'contactName', 'contactEmail',
+              'contactPhone', 'updatedAt'
+            ])
+          )
+          || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'schoolName', 'institutionType', 'city', 'country',
+              'studentCount', 'website', 'contactName', 'contactEmail',
+              'contactPhone', 'approvalStatus', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(institutionId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /sessions/{sessionId} — Session Requests & Bookings
+    // ------------------------------------------------------------------
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedIn() && (
+        existing().institutionOwnerId == request.auth.uid
+        || existing().providerOwnerId == request.auth.uid
+        || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().institutionOwnerId == request.auth.uid
+        || existing().providerOwnerId == request.auth.uid
+        || isAdmin()
+      );
+
+      allow create: if isVerified()
+        && isValidId(sessionId)
+        && incoming().keys().hasAll([
+          'institutionOwnerId', 'institutionName', 'providerId', 'providerOwnerId',
+          'providerName', 'topic', 'targetGrades', 'expectedStudents',
+          'preferredDate', 'format', 'notes', 'status', 'adminNote',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'institutionOwnerId', 'institutionName', 'providerId', 'providerOwnerId',
+          'providerName', 'topic', 'targetGrades', 'expectedStudents',
+          'preferredDate', 'format', 'notes', 'status', 'adminNote',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidSessionRequest(incoming())
+        && incoming().institutionOwnerId == request.auth.uid
+        && incoming().status == 'pending_admin'
+        && incoming().adminNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/providers/$(incoming().providerId))
+        && get(/databases/$(database)/documents/providers/$(incoming().providerId)).data.approvalStatus == 'approved'
+        && get(/databases/$(database)/documents/providers/$(incoming().providerId)).data.ownerId == incoming().providerOwnerId;
+
+      allow update: if isVerified()
+        && isValidId(sessionId)
+        && isValidSessionRequest(incoming())
+        && incoming().institutionOwnerId == existing().institutionOwnerId
+        && incoming().providerId == existing().providerId
+        && incoming().providerOwnerId == existing().providerOwnerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin can manage transitions and notes even on terminal states
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'preferredDate', 'format', 'notes', 'status', 'adminNote', 'updatedAt'
+            ])
+          )
+          // Tier 2: Institution owner can edit or cancel only while pending_admin
+          || (
+            existing().institutionOwnerId == request.auth.uid
+            && existing().status == 'pending_admin'
+            && incoming().status in ['pending_admin', 'declined']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'topic', 'targetGrades', 'expectedStudents', 'preferredDate',
+              'format', 'notes', 'status', 'updatedAt'
+            ])
+          )
+          // Tier 3: Assigned Class Provider can confirm or decline once admin-approved
+          || (
+            existing().providerOwnerId == request.auth.uid
+            && existing().status == 'approved'
+            && incoming().status in ['scheduled', 'declined']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /inquiries/{inquiryId} — Public Contact Form (Admin Read Only)
+    // ------------------------------------------------------------------
+    match /inquiries/{inquiryId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isValidId(inquiryId)
+        && incoming().keys().hasAll([
+          'fullName', 'email', 'organization', 'inquiryType', 'message', 'status', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'fullName', 'email', 'organization', 'inquiryType', 'message', 'status', 'createdAt'
+        ])
+        && isValidContactInquiry(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(inquiryId)
+        && isValidContactInquiry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+
+      allow delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /siteContent/{docId} — Editable Public Site Copy & Image Refs
+    // ------------------------------------------------------------------
+    match /siteContent/{docId} {
+      allow get: if isValidId(docId) && docId == 'public';
+      allow list: if false;
+
+      allow create, update: if isAdmin()
+        && isValidId(docId)
+        && docId == 'public'
+        && isValidSiteContent(request.resource.data)
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    // ------------------------------------------------------------------
+    // /siteMedia/{mediaId} — Uploaded Public Site Images (One Doc / Slot)
+    // ------------------------------------------------------------------
+    match /siteMedia/{mediaId} {
+      allow get: if isValidId(mediaId)
+        && mediaId in ['hero', 'mission', 'track1', 'track2', 'track3', 'schools'];
+      allow list: if false;
+
+      allow create, update: if isAdmin()
+        && isValidId(mediaId)
+        && mediaId in ['hero', 'mission', 'track1', 'track2', 'track3', 'schools']
+        && incoming().keys().hasAll([
+          'dataUrl', 'mimeType', 'fileName', 'sizeBytes', 'width', 'height', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'dataUrl', 'mimeType', 'fileName', 'sizeBytes', 'width', 'height', 'updatedAt'
+        ])
+        && isValidSiteMedia(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(mediaId);
+    }
+  }
+}

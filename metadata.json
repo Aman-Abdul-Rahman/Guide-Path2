@@ -1,0 +1,6 @@
+{
+  "name": "Guide Path",
+  "description": "Connecting high schools and educational institutions with experienced professionals, entrepreneurs, and motivational speakers for real-world career guidance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
